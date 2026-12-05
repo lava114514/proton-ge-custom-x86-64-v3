@@ -71,9 +71,7 @@ jobs:
       RELEASE_TAG: ${{ needs.check-upstream.outputs.release_tag }}
       PKGVER: ${{ needs.check-upstream.outputs.pkgver }}
       OPT_LEVEL: ${{ inputs.opt_level || 'O2' }}
-      CCACHE_DIR: ${{ runner.temp }}/ccache
       CCACHE_MAX_SIZE: ${{ inputs.ccache_max_size || '5.0G' }}
-      CARGO_HOME: ${{ runner.temp }}/cargo
     steps:
       - name: Free runner disk space
         run: |
@@ -92,6 +90,11 @@ jobs:
 
       - name: Checkout this repository
         uses: actions/checkout@v4
+
+      - name: Set cache environment paths
+        run: |
+          echo "CCACHE_DIR=${{ runner.temp }}/ccache" >> "$GITHUB_ENV"
+          echo "CARGO_HOME=${{ runner.temp }}/cargo" >> "$GITHUB_ENV"
 
       - name: Install host prerequisites
         run: |
