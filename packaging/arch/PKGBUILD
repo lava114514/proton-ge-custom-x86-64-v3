@@ -1,0 +1,108 @@
+# Maintainer: Your Name <you@example.com>
+# Reference: https://github.com/archlinuxcn/repo (archlinuxcn/proton-ge-custom-bin)
+#            and AUR proton-ge-custom-bin
+
+pkgname=proton-ge-custom-v3-bin
+_pkgname=proton-ge-custom-v3
+pkgver=11.14
+_upstream_tag="GE-Proton${pkgver//./-}"
+_release_tag="${_upstream_tag}-x86-64-v3"
+pkgrel=1
+epoch=1
+pkgdesc="A fancy custom distribution of Valve's Proton with various patches (compiled with x86-64-v3)"
+arch=('x86_64')
+url="https://github.com/GloriousEggroll/proton-ge-custom"
+license=('BSD-3-Clause' 'LGPL-2.1-or-later' 'MIT' 'Zlib' 'LicenseRef-custom')
+
+# 参考 archlinuxcn / AUR proton-ge-custom-bin：
+# 通过 Steam Linux Runtime 4 (Sniper/SteamRT4) 或 UMU 运行时，宿主系统依赖均为可选
+optdepends=(
+  'steam: use proton with Steam as intended'
+  'vulkan-driver: DXVK/vkd3d-proton Vulkan support (64-bit)'
+  'lib32-vulkan-driver: DXVK Vulkan support (32-bit)'
+  'winetricks: protonfixes backend (recommended)'
+  'zenity: GNOME splash dialog support'
+  'python-kivy: splash dialog support (Big Picture mode)'
+)
+
+provides=('proton' 'proton-ge-custom')
+conflicts=('proton-ge-custom-v3')
+
+# 关键：必须禁用 strip 与 pestrip！
+# 参考 archlinuxcn/repo#4699：启用 strip/pestrip 会破坏 Wine 内置 PE 二进制（如 ntoskrnl.exe），
+# 导致 winedevice.exe 启动时发生 EXCEPTION_ACCESS_VIOLATION (0xc0000005) 崩溃。
+options=('!strip' 'emptydirs' '!debug')
+
+backup=(
+  "usr/share/steam/compatibilitytools.d/${_pkgname}/user_settings.py"
+)
+
+# CI 构建时会将 _release_tag 对应的本地 tarball 放入同目录；
+# 日常独立 makepkg 使用时，可将下方 URL 改为你的 GitHub 仓库 Release 地址。
+_repo_url="${_PROTON_V3_REPO_URL:-https://github.com/OWNER/proton-ge-custom-x86-64-v3}"
+source=(
+  "${_release_tag}.tar.gz::${_repo_url}/releases/download/${_release_tag}/${_release_tag}.tar.gz"
+  "user_settings.py"
+  "launcher.sh"
+  "pam_limits.conf"
+)
+sha512sums=(
+  'SKIP'
+  'SKIP'
+  'SKIP'
+  'SKIP'
+)
+
+_protondir="usr/share/steam/compatibilitytools.d/${_pkgname}"
+_licensedir="usr/share/licenses/${pkgname}"
+
+prepare() {
+  local _srcdir="${srcdir}/${_release_tag}"
+
+  # 更新 compatibilitytool.vdf，使其在 Steam 中以独立名称显示且不与官方 GE-Proton 冲突
+  if [[ -f "${_srcdir}/compatibilitytool.vdf" ]]; then
+    sed -i -E \
+      -e "s|\"GE-Proton[^\"]*\"|\"${_release_tag}\"|g" \
+      -e "s|\"install_path\"[[:space:]]+\"[^\"]+\"|\"install_path\" \"${_pkgname}\"|g" \
+      "${_srcdir}/compatibilitytool.vdf"
+  fi
+}
+
+build() {
+  local _srcdir="${srcdir}/${_release_tag}"
+
+  # 仅对真正的 ELF 可执行文件执行温和 strip，严禁触碰任何 PE (.exe/.dll/.sys/.drv)
+  if [[ -d "${_srcdir}/files/bin" ]]; then
+    for f in "${_srcdir}"/files/bin/wine*; do
+      if [[ -f "$f" ]] && file -b "$f" | grep -q 'ELF'; then
+        strip --preserve-dates --strip-unneeded "$f" || true
+      fi
+    done
+  fi
+}
+
+package() {
+  local _srcdir="${srcdir}/${_release_tag}"
+
+  install -d "${pkgdir}/${_protondir}"
+  install -d "${pkgdir}/${_licensedir}"
+
+  # 安装 Proton-GE x86-64-v3 主体文件
+  cp -a "${_srcdir}/." "${pkgdir}/${_protondir}/"
+
+  # 安装用户配置文件（已纳入 backup 数组）
+  install -Dm644 "${srcdir}/user_settings.py" "${pkgdir}/${_protondir}/user_settings.py"
+
+  # 安装独立命名的 limits 配置（避免与 proton-ge-custom-bin 的 10-games.conf 冲突）
+  install -Dm644 "${srcdir}/pam_limits.conf" "${pkgdir}/etc/security/limits.d/10-proton-ge-v3.conf"
+
+  # 安装 CLI 启动脚本
+  install -Dm755 "${srcdir}/launcher.sh" "${pkgdir}/usr/bin/${_pkgname}"
+
+  # 安装许可证文件
+  for lic in LICENSE LICENSE.OFL; do
+    if [[ -f "${pkgdir}/${_protondir}/${lic}" ]]; then
+      install -Dm644 "${pkgdir}/${_protondir}/${lic}" "${pkgdir}/${_licensedir}/${lic}"
+    fi
+  done
+}

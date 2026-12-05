@@ -1,0 +1,9 @@
+proton-ge-custom/
+out/
+pkgbuild-work/
+patchlog.txt
+*.tar.gz
+*.pkg.tar.zst
+*.sha512sum
+__pycache__/
+*.pyc

@@ -1,0 +1,296 @@
+name: Build Proton-GE (x86-64-v3)
+
+on:
+  schedule:
+    # 每天 UTC 04:00 (北京时间 12:00) 自动检查上游新版本
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: '指定上游 GloriousEggroll/proton-ge-custom 的 Tag（留空则自动获取最新 Release）'
+        required: false
+        default: ''
+        type: string
+      opt_level:
+        description: '全局 C/C++ 优化等级（Wine/Proton 推荐 O2）'
+        required: false
+        default: 'O2'
+        type: choice
+        options:
+          - 'O2'
+          - 'O3'
+      ccache_max_size:
+        description: 'ccache 容量上限（建议 ≤ 6G，避免超出 GitHub Actions 10GB 仓库缓存上限）'
+        required: false
+        default: '5.0G'
+        type: string
+      force_build:
+        description: '即使当前 Release 已存在也强制重新编译'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-proton-ge-v3-${{ inputs.upstream_tag || 'latest' }}
+  cancel-in-progress: false
+
+jobs:
+  check-upstream:
+    name: Check Upstream Release
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      upstream_tag: ${{ steps.check.outputs.upstream_tag }}
+      release_tag: ${{ steps.check.outputs.release_tag }}
+      pkgver: ${{ steps.check.outputs.pkgver }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check GloriousEggroll/proton-ge-custom latest tag
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          chmod +x scripts/check_upstream.sh
+          ./scripts/check_upstream.sh "${{ inputs.upstream_tag }}" "${{ inputs.force_build || 'false' }}"
+
+  build:
+    name: Build & Package (${{ needs.check-upstream.outputs.release_tag }})
+    needs: check-upstream
+    if: needs.check-upstream.outputs.should_build == 'true'
+    # 注意：首次冷编译 Proton 耗时较长且占用较大磁盘空间，启用跨次 ccache 后增量编译会大幅提速；
+    # 若使用 GitHub 免费托管 runner 仍遇到 6 小时超时，可切换为 self-hosted runner。
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      UPSTREAM_TAG: ${{ needs.check-upstream.outputs.upstream_tag }}
+      RELEASE_TAG: ${{ needs.check-upstream.outputs.release_tag }}
+      PKGVER: ${{ needs.check-upstream.outputs.pkgver }}
+      OPT_LEVEL: ${{ inputs.opt_level || 'O2' }}
+      CCACHE_DIR: ${{ runner.temp }}/ccache
+      CCACHE_MAX_SIZE: ${{ inputs.ccache_max_size || '5.0G' }}
+      CARGO_HOME: ${{ runner.temp }}/cargo
+    steps:
+      - name: Free runner disk space
+        run: |
+          echo "=== 清理前磁盘空间 ==="
+          df -h
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/lib/android \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            /usr/share/swift
+          docker system prune -af || true
+          echo "=== 清理后磁盘空间 ==="
+          df -h
+
+      - name: Checkout this repository
+        uses: actions/checkout@v4
+
+      - name: Install host prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            git make python3 rsync zstd jq ccache
+
+      - name: Restore ccache across CI runs
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          # 每次运行生成新 key 以回写更新后的缓存，同时通过 restore-keys 继承上一次编译缓存
+          key: proton-ge-v3-ccache-${{ env.OPT_LEVEL }}-${{ env.UPSTREAM_TAG }}-${{ github.run_id }}
+          restore-keys: |
+            proton-ge-v3-ccache-${{ env.OPT_LEVEL }}-${{ env.UPSTREAM_TAG }}-
+            proton-ge-v3-ccache-${{ env.OPT_LEVEL }}-
+
+      - name: Restore Cargo registry cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.CARGO_HOME }}/registry/index
+            ${{ env.CARGO_HOME }}/registry/cache
+            ${{ env.CARGO_HOME }}/git/db
+          key: proton-ge-v3-cargo-${{ env.UPSTREAM_TAG }}-${{ github.run_id }}
+          restore-keys: |
+            proton-ge-v3-cargo-${{ env.UPSTREAM_TAG }}-
+            proton-ge-v3-cargo-
+
+      - name: Configure persistent ccache (container-visible)
+        run: |
+          mkdir -p "${CCACHE_DIR}" "${CARGO_HOME}"
+          # 写入 ccache.conf 以便 SteamRT4 Docker 容器内的 ccache 直接读取配置
+          cat > "${CCACHE_DIR}/ccache.conf" << EOF
+          max_size = ${CCACHE_MAX_SIZE}
+          compression = true
+          compression_level = 6
+          hash_dir = false
+          sloppiness = file_macro,time_macros,include_file_mtime,include_file_ctime
+          EOF
+          ccache -z || true
+          echo "=== 编译前 ccache 状态 ==="
+          ccache -s || true
+
+      - name: Clone GloriousEggroll/proton-ge-custom (${{ env.UPSTREAM_TAG }})
+        run: |
+          git clone \
+            --depth 1 \
+            --branch "${UPSTREAM_TAG}" \
+            --recurse-submodules \
+            --shallow-submodules \
+            https://github.com/GloriousEggroll/proton-ge-custom.git \
+            proton-ge-custom
+
+      - name: Apply Proton-GE upstream patches
+        working-directory: proton-ge-custom
+        run: |
+          if [[ -x ./patches/protonprep-valve-staging.sh ]]; then
+            ./patches/protonprep-valve-staging.sh > ../patchlog.txt 2>&1 || {
+              tail -n 100 ../patchlog.txt
+              exit 1
+            }
+          fi
+
+      - name: Audit and patch build files for x86-64-v3
+        run: |
+          mkdir -p out
+          python3 scripts/audit_and_patch_v3.py \
+            --src proton-ge-custom \
+            --opt-level "${OPT_LEVEL}" \
+            --report out/v3-audit-report.md \
+            --diff out/v3-changes.patch
+          cat out/v3-audit-report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Configure and compile inside SteamRT4 SDK container
+        run: |
+          mkdir -p proton-ge-custom/build
+          cd proton-ge-custom/build
+          ../configure.sh \
+            --build-name="${RELEASE_TAG}" \
+            --container-engine=docker \
+            --enable-ccache
+          make -j"$(nproc)" redist
+
+      - name: Show ccache statistics
+        if: always()
+        run: |
+          echo "=== 编译后 ccache 命中统计 ==="
+          {
+            echo "## ccache 命中统计"
+            echo '```text'
+            ccache -s || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Create release tarball and SHA512 checksum
+        run: |
+          REDIST_DIR="proton-ge-custom/build/redist"
+          if [[ -d "${REDIST_DIR}/${RELEASE_TAG}" ]]; then
+            TAR_SRC="${RELEASE_TAG}"
+          else
+            TAR_SRC="$(basename "$(find "${REDIST_DIR}" -mindepth 1 -maxdepth 1 -type d | head -n 1)")"
+            mv "${REDIST_DIR}/${TAR_SRC}" "${REDIST_DIR}/${RELEASE_TAG}"
+          fi
+
+          tar -C "${REDIST_DIR}" -czf "out/${RELEASE_TAG}.tar.gz" "${RELEASE_TAG}"
+          (cd out && sha512sum "${RELEASE_TAG}.tar.gz" > "${RELEASE_TAG}.sha512sum")
+
+          # 释放编译中间产物空间，确保后续 Arch 容器打包空间充足
+          rm -rf proton-ge-custom
+          df -h
+
+      - name: Build Arch Linux package (archlinuxcn style)
+        run: |
+          mkdir -p pkgbuild-work
+          cp packaging/arch/PKGBUILD \
+             packaging/arch/user_settings.py \
+             packaging/arch/launcher.sh \
+             packaging/arch/pam_limits.conf \
+             pkgbuild-work/
+          cp "out/${RELEASE_TAG}.tar.gz" pkgbuild-work/
+
+          # 动态注入当前版本与仓库地址
+          sed -i -E \
+            -e "s|^pkgver=.*|pkgver=${PKGVER}|" \
+            -e "s|https://github.com/OWNER/proton-ge-custom-x86-64-v3|https://github.com/${GITHUB_REPOSITORY}|" \
+            pkgbuild-work/PKGBUILD
+
+          # 计算本地校验和并写入 PKGBUILD
+          TAR_SHA="$(sha512sum "pkgbuild-work/${RELEASE_TAG}.tar.gz" | awk '{print $1}')"
+          USR_SHA="$(sha512sum "pkgbuild-work/user_settings.py" | awk '{print $1}')"
+          LNC_SHA="$(sha512sum "pkgbuild-work/launcher.sh" | awk '{print $1}')"
+          PAM_SHA="$(sha512sum "pkgbuild-work/pam_limits.conf" | awk '{print $1}')"
+
+          python3 - << EOF
+          import pathlib, re
+          p = pathlib.Path("pkgbuild-work/PKGBUILD")
+          text = p.read_text(encoding="utf-8")
+          new_sums = (
+              "sha512sums=(\n"
+              "  '${TAR_SHA}'\n"
+              "  '${USR_SHA}'\n"
+              "  '${LNC_SHA}'\n"
+              "  '${PAM_SHA}'\n"
+              ")"
+          )
+          text = re.sub(r"sha512sums=\([^)]*\)", new_sums, text, count=1)
+          p.write_text(text, encoding="utf-8")
+          EOF
+
+          docker run --rm \
+            -v "${PWD}/pkgbuild-work:/work" \
+            archlinux:base-devel \
+            bash -euo pipefail -c '
+              pacman -Syu --noconfirm --needed namcap file
+              useradd -m builder
+              chown -R builder:builder /work
+              su - builder -c "cd /work && makepkg -s --noconfirm"
+              echo "=== namcap 静态检查 ==="
+              namcap /work/*.pkg.tar.zst || true
+            '
+
+          cp pkgbuild-work/*.pkg.tar.zst out/
+          cp pkgbuild-work/PKGBUILD out/PKGBUILD
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cat > out/release-notes.md << EOF
+          ## ${RELEASE_TAG}
+
+          基于上游 [GloriousEggroll/proton-ge-custom (${UPSTREAM_TAG})](https://github.com/GloriousEggroll/proton-ge-custom/releases/tag/${UPSTREAM_TAG}) 在官方 SteamRT4 SDK 容器中编译，针对 **x86-64-v3** 指令集优化，并附带参考 \`archlinuxcn/repo\` 规范构建的 Arch Linux 安装包。
+
+          ### 附件说明
+          - \`${RELEASE_TAG}.tar.gz\` & \`.sha512sum\`：通用 Steam / UMU 兼容层压缩包
+          - \`proton-ge-custom-v3-bin-*.pkg.tar.zst\`：Arch Linux 软件包（已禁用 \`strip\`/\`pestrip\`，避免破坏 Wine PE 二进制）
+          - \`v3-changes.patch\`：本次编译实际应用的完整统一 diff
+          - \`v3-audit-report.md\`：全部编译相关文件的自动审计报告
+
+          ---
+          EOF
+          cat out/v3-audit-report.md >> out/release-notes.md
+
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" \
+              "out/${RELEASE_TAG}.tar.gz" \
+              "out/${RELEASE_TAG}.sha512sum" \
+              out/*.pkg.tar.zst \
+              out/v3-changes.patch \
+              out/v3-audit-report.md \
+              --clobber
+          else
+            gh release create "${RELEASE_TAG}" \
+              "out/${RELEASE_TAG}.tar.gz" \
+              "out/${RELEASE_TAG}.sha512sum" \
+              out/*.pkg.tar.zst \
+              out/v3-changes.patch \
+              out/v3-audit-report.md \
+              --title "${RELEASE_TAG}" \
+              --notes-file out/release-notes.md
+          fi
