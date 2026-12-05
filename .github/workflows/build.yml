@@ -175,8 +175,8 @@ jobs:
           cd proton-ge-custom/build
           ../configure.sh \
             --build-name="${RELEASE_TAG}" \
-            --container-engine=docker \
-            --enable-ccache
+            --container-engine=docker
+          grep -E 'CCACHE|ENABLE_CCACHE' Makefile || true
           make -j"$(nproc)" redist
 
       - name: Show ccache statistics
