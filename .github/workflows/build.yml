@@ -204,8 +204,9 @@ jobs:
           cd proton-ge-custom/build
           ../configure.sh \
             --build-name="${RELEASE_TAG}" \
-            --container-engine=docker
-          grep -E 'CCACHE|ENABLE_CCACHE' Makefile || true
+            --container-engine=docker \
+            --docker-opts='--security-opt seccomp=unconfined'
+          grep -E 'CCACHE|ENABLE_CCACHE|DOCKER_OPTS' Makefile || true
           make -j"$(nproc)" redist
 
       - name: Show ccache statistics
