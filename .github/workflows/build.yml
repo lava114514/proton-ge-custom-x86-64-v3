@@ -204,8 +204,9 @@ jobs:
           cd proton-ge-custom/build
           ../configure.sh \
             --build-name="${RELEASE_TAG}" \
-            --container-engine=docker \
-            --docker-opts '--security-opt seccomp=unconfined'
+            --container-engine=docker
+          # configure.sh cannot parse --docker-opts values containing both '--' and '='
+          sed -i '1i DOCKER_OPTS := --security-opt seccomp=unconfined' Makefile
           grep -E 'CCACHE|ENABLE_CCACHE|DOCKER_OPTS' Makefile || true
           make -j"$(nproc)" redist
 
