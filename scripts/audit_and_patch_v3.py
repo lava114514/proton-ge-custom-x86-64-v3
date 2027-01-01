@@ -67,6 +67,7 @@ def patch_makefile_in(
     path: pathlib.Path,
     rel: str,
     opt_level: str,
+    strip_debug_info: bool,
     report: AuditReport,
 ) -> tuple[str, str]:
     """Patch Makefile.in for x86-64-v3 while keeping i386 and ARM64 safe."""
@@ -79,6 +80,7 @@ def patch_makefile_in(
     i386_var_re = re.compile(r"^(\s*i386_CFLAGS\s*[:+?]?=)(.*)$")
     arm_var_re = re.compile(r"^(\s*(?:aarch64|arm64ec)_CFLAGS\s*[:+?]?=)(.*)$")
     global_cflags_re = re.compile(r"^(\s*CFLAGS\s*=\s*)(-O[0-3s])(\b.*)$")
+    ggdb_re = re.compile(r"(^|\s)-ggdb\b")
     generic_march_re = re.compile(r"-march=(nocona|x86-64)\b")
 
     for idx, line in enumerate(lines, start=1):
@@ -170,6 +172,20 @@ def patch_makefile_in(
                 )
                 new_lines.append(updated + eol)
                 continue
+
+        if strip_debug_info and ggdb_re.search(stripped) and not stripped.lstrip().startswith("#"):
+            updated = ggdb_re.sub(r"\1-g0", stripped)
+            report.changes.append(
+                ChangeRecord(
+                    file=rel,
+                    line_no=idx,
+                    before=stripped,
+                    after=updated,
+                    reason="将 -ggdb 替换为 -g0 以大幅减少编译中间产物与 ccache 磁盘占用（make redist 默认会 strip 调试符号）",
+                )
+            )
+            new_lines.append(updated + eol)
+            continue
 
         # Check any other stray -march=nocona on non-i386 lines
         if generic_march_re.search(stripped) and "i386" not in stripped.lower():
@@ -367,6 +383,11 @@ def main() -> int:
         help="Optional path to write unified diff of all modifications",
     )
     parser.add_argument(
+        "--strip-debug-info",
+        action="store_true",
+        help="Replace -ggdb with -g0 in Makefile.in to save CI disk space and ccache size",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Inspect and generate report/diff without modifying files on disk",
@@ -391,7 +412,9 @@ def main() -> int:
         report.scanned_files.append(rel)
 
         if rel == "Makefile.in":
-            original, updated = patch_makefile_in(file_path, rel, args.opt_level, report)
+            original, updated = patch_makefile_in(
+                file_path, rel, args.opt_level, args.strip_debug_info, report
+            )
         elif rel == "make/rules-cargo.mk":
             original, updated = patch_rules_cargo(file_path, rel, report)
         else:

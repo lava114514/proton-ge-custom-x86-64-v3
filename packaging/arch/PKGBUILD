@@ -39,7 +39,7 @@ backup=(
 
 # CI 构建时会将 _release_tag 对应的本地 tarball 放入同目录；
 # 日常独立 makepkg 使用时，可将下方 URL 改为你的 GitHub 仓库 Release 地址。
-_repo_url="${_PROTON_V3_REPO_URL:-https://github.com/OWNER/proton-ge-custom-x86-64-v3}"
+_repo_url="${_PROTON_V3_REPO_URL:-https://github.com/lava114514/proton-ge-custom-x86-64-v3}"
 source=(
   "${_release_tag}.tar.gz::${_repo_url}/releases/download/${_release_tag}/${_release_tag}.tar.gz"
   "user_settings.py"

@@ -1,6 +1,6 @@
 # Reference: https://github.com/archlinuxcn/repo lilac.yaml format
 maintainers:
-  - github: OWNER
+  - github: lava114514
 
 build_prefix: extra-x86_64
 
@@ -13,5 +13,5 @@ post_build_script: |
 
 update_on:
   - source: github
-    github: OWNER/proton-ge-custom-x86-64-v3
+    github: lava114514/proton-ge-custom-x86-64-v3
     use_latest_release: true

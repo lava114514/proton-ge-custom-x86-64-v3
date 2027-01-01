@@ -80,10 +80,29 @@ jobs:
           sudo rm -rf \
             /usr/share/dotnet \
             /opt/ghc \
+            /usr/local/.ghcup \
             /usr/local/lib/android \
-            /opt/hostedtoolcache/CodeQL \
+            /opt/hostedtoolcache \
             /usr/local/share/boost \
-            /usr/share/swift
+            /usr/local/share/chromium \
+            /usr/local/share/powershell \
+            /usr/share/swift \
+            /usr/share/miniconda \
+            /usr/share/gradle* \
+            /usr/share/sbt \
+            /usr/share/apache-maven* \
+            /usr/share/kotlinc \
+            /usr/lib/jvm \
+            /opt/az \
+            /opt/google \
+            /opt/microsoft \
+            /opt/pipx \
+            /opt/mssql-tools* \
+            /usr/local/julia* \
+            /usr/local/lib/node_modules \
+            /usr/local/aws-cli \
+            /usr/local/aws-sam-cli
+          sudo apt-get clean || true
           docker system prune -af || true
           echo "=== 清理后磁盘空间 ==="
           df -h
@@ -165,6 +184,7 @@ jobs:
           python3 scripts/audit_and_patch_v3.py \
             --src proton-ge-custom \
             --opt-level "${OPT_LEVEL}" \
+            --strip-debug-info \
             --report out/v3-audit-report.md \
             --diff out/v3-changes.patch
           cat out/v3-audit-report.md >> "$GITHUB_STEP_SUMMARY"
@@ -201,19 +221,29 @@ jobs:
 
       - name: Create release tarball and SHA512 checksum
         run: |
-          REDIST_DIR="proton-ge-custom/build/redist"
-          if [[ -d "${REDIST_DIR}/${RELEASE_TAG}" ]]; then
-            TAR_SRC="${RELEASE_TAG}"
+          BUILD_DIR="proton-ge-custom/build"
+          if [[ -f "${BUILD_DIR}/${RELEASE_TAG}.tar.gz" ]]; then
+            mv "${BUILD_DIR}/${RELEASE_TAG}.tar.gz" "out/${RELEASE_TAG}.tar.gz"
+            if [[ -f "${BUILD_DIR}/${RELEASE_TAG}.sha512sum" ]]; then
+              mv "${BUILD_DIR}/${RELEASE_TAG}.sha512sum" "out/${RELEASE_TAG}.sha512sum"
+            else
+              (cd out && sha512sum "${RELEASE_TAG}.tar.gz" > "${RELEASE_TAG}.sha512sum")
+            fi
+          elif [[ -d "${BUILD_DIR}/${RELEASE_TAG}" ]]; then
+            tar -C "${BUILD_DIR}" -czf "out/${RELEASE_TAG}.tar.gz" "${RELEASE_TAG}"
+            (cd out && sha512sum "${RELEASE_TAG}.tar.gz" > "${RELEASE_TAG}.sha512sum")
+          elif [[ -d "${BUILD_DIR}/redist/${RELEASE_TAG}" ]]; then
+            tar -C "${BUILD_DIR}/redist" -czf "out/${RELEASE_TAG}.tar.gz" "${RELEASE_TAG}"
+            (cd out && sha512sum "${RELEASE_TAG}.tar.gz" > "${RELEASE_TAG}.sha512sum")
           else
-            TAR_SRC="$(basename "$(find "${REDIST_DIR}" -mindepth 1 -maxdepth 1 -type d | head -n 1)")"
-            mv "${REDIST_DIR}/${TAR_SRC}" "${REDIST_DIR}/${RELEASE_TAG}"
+            echo "ERROR: 未找到编译产物 ${RELEASE_TAG}.tar.gz 或目录" >&2
+            ls -la "${BUILD_DIR}"
+            exit 1
           fi
 
-          tar -C "${REDIST_DIR}" -czf "out/${RELEASE_TAG}.tar.gz" "${RELEASE_TAG}"
-          (cd out && sha512sum "${RELEASE_TAG}.tar.gz" > "${RELEASE_TAG}.sha512sum")
-
-          # 释放编译中间产物空间，确保后续 Arch 容器打包空间充足
+          # 释放编译中间产物与 SteamRT4 SDK 镜像空间，确保后续 Arch 容器打包空间充足
           rm -rf proton-ge-custom
+          docker system prune -af || true
           df -h
 
       - name: Build Arch Linux package (archlinuxcn style)
@@ -229,7 +259,7 @@ jobs:
           # 动态注入当前版本与仓库地址
           sed -i -E \
             -e "s|^pkgver=.*|pkgver=${PKGVER}|" \
-            -e "s|https://github.com/OWNER/proton-ge-custom-x86-64-v3|https://github.com/${GITHUB_REPOSITORY}|" \
+            -e "s|https://github.com/[^/]+/proton-ge-custom-x86-64-v3|https://github.com/${GITHUB_REPOSITORY}|" \
             pkgbuild-work/PKGBUILD
 
           # 计算本地校验和并写入 PKGBUILD
